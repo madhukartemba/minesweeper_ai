@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minesweeper AI</title>
+<meta name="description" content="Play Minesweeper, or hand the board to an AI and watch it work out where the mines are. Runs entirely in your browser.">
+<meta name="theme-color" content="#000000">
+<meta property="og:title" content="Minesweeper AI">
+<meta property="og:description" content="Play Minesweeper, or hand the board to an AI and watch it work out where the mines are.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://minesweeper.madhukartemba.in/">
+<meta property="og:image" content="https://minesweeper.madhukartemba.in/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="vt323.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Minesweeper AI</h1>
+  <p>Play it yourself, or let the AI take over whenever you get stuck.</p>
+</header>
+
+<main>
+  <section class="game" aria-label="Game">
+    <div class="bar">
+      <div class="seg" role="group" aria-label="Board size">
+        <button type="button" data-size="easy">Easy</button>
+        <button type="button" data-size="medium">Medium</button>
+        <button type="button" data-size="hard">Hard</button>
+        <button type="button" data-size="custom" aria-expanded="false" aria-controls="custom">Custom</button>
+      </div>
+      <button type="button" id="new">New game</button>
+    </div>
+
+    <form id="custom" class="bar" hidden>
+      <label>Rows <input name="rows" type="number" min="1" max="60" value="20" required></label>
+      <label>Columns <input name="cols" type="number" min="1" max="60" value="20" required></label>
+      <label>Mines <input name="mines" type="number" min="1" value="60" required></label>
+      <button type="submit">Start</button>
+      <span id="custom-error" class="error" role="alert"></span>
+    </form>
+
+    <div class="readout">
+      <span>Mines left <b id="left">0</b></span>
+      <span id="status" role="status">Loading</span>
+      <span>Time <b id="time">0</b></span>
+    </div>
+
+    <div class="scroller"><canvas id="board" tabindex="0" role="application" aria-label="Minesweeper board. Arrow keys move, Enter digs, F flags."></canvas></div>
+
+    <div class="bar actions">
+      <button type="button" id="step" class="ai">AI move</button>
+      <button type="button" id="auto" class="ai">AI finishes the game</button>
+      <button type="button" id="flagmode" aria-pressed="false">Tap to flag</button>
+      <label class="check"><input type="checkbox" id="showodds"> Show mine chances</label>
+    </div>
+
+    <div class="bar options">
+      <label>AI method
+        <select id="method">
+          <option value="3">3. Stitching (best)</option>
+          <option value="2">2. Brute force</option>
+          <option value="1">1. Simple rules</option>
+        </select>
+      </label>
+      <label>Animation
+        <select id="speed">
+          <option value="slow">Slow</option>
+          <option value="fast" selected>Fast</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+    </div>
+
+    <ul class="legend" id="legend3">
+      <li><i class="c4"></i>working on it now</li>
+      <li><i class="c2"></i>partly solved</li>
+      <li><i class="c3"></i>solved</li>
+      <li><i class="c1"></i>still to do</li>
+    </ul>
+    <ul class="legend" id="legend2" hidden>
+      <li><i class="p1"></i>mine chance under 25%</li>
+      <li><i class="p2"></i>under 50%</li>
+      <li><i class="p3"></i>under 75%</li>
+      <li><i class="p4"></i>75% or more</li>
+    </ul>
+    <p class="help"><span class="mouse">Left click digs, right click flags. Click an open number to dig around it once its mines are flagged.</span><span class="touch">Tap to dig, press and hold to flag. Tap an open number to dig around it once its mines are flagged.</span></p>
+  </section>
+
+  <section>
+    <h2>How the AI thinks</h2>
+    <p>The hard part of Minesweeper is the border: the closed cells that touch a number. The AI has three ways to deal with it.</p>
+    <h3>1. Simple rules</h3>
+    <p>If a number has exactly as many closed neighbours as mines, they are all mines. If its mines are all flagged, the rest are safe. When neither rule helps, it guesses the cell with the lowest rough score. It is instant, and it guesses badly.</p>
+    <h3>2. Brute force</h3>
+    <p>Try every way to place mines along the border and keep the ones that agree with every number. If a cell is a mine in 3 of 10 valid layouts, its chance is 30%. This gives real odds, but the work doubles with each extra cell, so above 22 border cells it falls back to the simple rules.</p>
+    <h3>3. Stitching</h3>
+    <p>Solve one small patch of the border, then join it to the next patch wherever the two agree. Once a cell can no longer affect the rest, its layouts are merged into a single count. Long borders stay fast, and this is what you see moving across the board in yellow and blue.</p>
+    <p>No method can win every game. Some boards end in a pure 50/50 guess.</p>
+  </section>
+
+  <section>
+    <h2>How often does it win?</h2>
+    <p>Let it play a batch of fresh boards here, using the board size and method selected above.</p>
+    <div class="bar">
+      <button type="button" id="bench">Play 200 games</button>
+      <output id="bench-out"></output>
+    </div>
+    <div class="meter" aria-hidden="true"><i id="bench-bar"></i></div>
+  </section>
+
+  <section>
+    <h2>About</h2>
+    <p>This began as a Windows program written in C++ by Madhukar Temba in 2022. The page runs that solver, with some bugs fixed, compiled to WebAssembly. Your games never leave your device.</p>
+    <ul class="links">
+      <li><a href="https://youtu.be/LsOaPNSkSkE">Watch the video</a></li>
+      <li><a href="https://madhukartemba.itch.io/minesweeper-ai">Download the Windows version</a></li>
+      <li><a href="https://github.com/madhukartemba/minesweeper_ai">Source code on GitHub</a></li>
+      <li><a href="https://www.youtube.com/watch?v=G2kd745uYuo">The video that inspired method 3</a></li>
+    </ul>
+  </section>
+</main>
+<noscript><p class="error">This page needs JavaScript to run the game.</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>
