@@ -30,3 +30,5 @@ npx wrangler deploy    # live for everyone
   The chances are now exact; the tests compare them with a full count of every possible board.
 
 The font is VT323 by Peter Hull, under the SIL Open Font License.
+
+`/seen.js` on the page counts visits anonymously. It comes from the separate `website-stats` Worker; the page works without it.
