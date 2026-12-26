@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <string>
+#include <unordered_map>
 #include <vector>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -32,6 +34,7 @@ bool *flagarr, *digarr, *safe_cell_arr;
 float *probabilityarr;
 bool *number_checked;		//method 3: numbers already worked into the table
 float *odds;				//mine chance per cell from the last solve, -1 if unknown
+float other_chance = -1;	//the same for the cells away from the border
 int8_t *overlay;			//animation frame, see emit_cells and emit_odds
 int digc = 0, safe_cell_count = 0, nflags = 0, safe = 1, boom_cell = -1;
 bool isfirstmove = 1;
@@ -72,9 +75,9 @@ static void emit_cells(int perimeter[], int pc, int cellstate[], int nbcells[], 
 }
 
 //Method 2 frame: 11 to 14, from least to most likely to be a mine so far
-static void emit_odds(double parr[], int perimeter[], int pc, int validcombs, float progress)
+static void emit_odds(double parr[], int perimeter[], int pc, double validcombs, float progress)
 {
-	if(!frames_on || validcombs==0){return;}
+	if(!frames_on || !(validcombs>0)){return;}
 	memset(overlay, 0, length*width);
 	for(int i=0;i<pc;i++)
 	{
@@ -824,6 +827,35 @@ void make_decision(const double parr[], const int perimeter[], const int pc)
 	
 }
 
+//How much an arrangement with k mines on the border counts: the number of ways to put
+//the other mines in the closed cells away from the border. Scaled so the largest is 1.
+vector<double> mine_weights(int pc)
+{
+	int other = remaining_covered_cells(pc), left = nbombs-nflags;
+	vector<double> w(pc+1, 0);
+	double top = -INFINITY;
+	for(int pass=0;pass<2;pass++)
+	{
+		for(int k=0;k<=pc;k++)
+		{
+			int m = left-k;
+			if(m<0 || m>other){continue;}
+			double lg = lgamma(other+1)-lgamma(m+1)-lgamma(other-m+1);
+			if(pass==0){top = std::max(top, lg);}else{w[k] = exp(lg-top);}
+		}
+	}
+	return w;
+}
+
+//Mine chance of the cells away from the border, given the chances on it
+void set_other_chance(const double parr[], int pc)
+{
+	int other = remaining_covered_cells(pc);
+	double mines = nbombs-nflags;
+	for(int i=0;i<pc;i++){mines -= parr[i];}
+	other_chance = other>0 ? std::min(1.0, std::max(0.0, mines/other)) : -1;
+}
+
 void arb_prob_solve() //Method 1
 {
 	find_mine_prob();
@@ -848,6 +880,7 @@ void perimeter_solve()  //Method 2
 	}
 	if(pc==0)
 	{
+		set_other_chance(NULL, 0);
 		if(act){make_decision(NULL, perimeter, 0);}
 		return;
 	}
@@ -861,7 +894,8 @@ void perimeter_solve()  //Method 2
 	
 	vector<char> combination_v(pc + 1, 0); char *combination = combination_v.data();
 	vector<double> parr_v(pc + 1, 0); double *parr = parr_v.data();
-	int valid_comb = 0;
+	double valid_comb = 0;
+	vector<double> weight = mine_weights(pc);
 	int limit = min(nbombs-nflags, pc);
 	float pcomplete = 0;
 	
@@ -885,10 +919,10 @@ void perimeter_solve()  //Method 2
 			{
 				for(i=0;i<pc;i++)
 				{
-					parr[i] += combination[i];
+					parr[i] += combination[i]*weight[k];
 				}
 				
-				valid_comb++;
+				valid_comb += weight[k];
 				
 			}
 			
@@ -897,7 +931,7 @@ void perimeter_solve()  //Method 2
 		emit_odds(parr, perimeter, pc, valid_comb, pcomplete);
 				
 	}
-	if(valid_comb==0)
+	if(!(valid_comb>0))
 	{
 		solver_error("no arrangement of mines fits the numbers and flags");
 	}
@@ -911,6 +945,7 @@ void perimeter_solve()  //Method 2
 	{
 		odds[perimeter[i*2]*width+perimeter[i*2+1]] = parr[i];
 	}
+	set_other_chance(parr, pc);
 	if(act){make_decision(parr, perimeter, pc);}
 	
 }
@@ -1116,136 +1151,69 @@ int is_local_combination_valid(char comb[], int check_cells[], int checkcellcoun
 	
 }
 
-int in_array1D(int x, int pos, int arr[], int arrcount, int dimy)
-{
-	int i=0;
-	for(i=0;i<arrcount;i++)
-	{
-		if(arr[i*dimy+pos] == x)
-		{
-			return i;
-		}
-	}
-	return -1;
-}
 
-void add_row_to_table(double arr[], double table[], int &tablecount, int tablerowsize, int tablesize)
+//A row is: one column per border cell, then the number of mines among the finished
+//cells, then the number of arrangements the row stands for
+void add_row_to_table(double arr[], vector<double> &table, int &tablecount, int tablerowsize, int tablesize)
 {
-	int i=0;
 	if(tablecount>=tablesize)
 	{
 		throw TableFull();
 	}
-	for(i=0;i<tablerowsize;i++)
-	{
-		table[tablecount*tablerowsize+i] = arr[i];
-	}
+	table.resize((size_t)tablecount*tablerowsize);
+	table.insert(table.end(), arr, arr+tablerowsize);
 	tablecount++;
 }
 
-int does_comb_fit(int tablerow_no, char comb[], int perimeter[], int pc, int nbcells[], int nbcellcount, double table1[], int &table1count, double table2[], int &table2count, int tablerowsize, int tablesize)
+
+//Joins one arrangement of the neighboring cells to every row of table 1 that agrees with it.
+//A cell is either filled in for all rows or for none, so the rows are looked up by the
+//values (as bits) of the cells that both sides know.
+typedef std::unordered_map<unsigned int, vector<int>> RowIndex;
+
+void index_rows(const int nbcols[], int nbcellcount, vector<double> &table1, int table1count, int tablerowsize, unsigned int &known, RowIndex &rows)
 {
-	int i=0,j=0,k=0;
-	vector<int> arr_v(nbcellcount*2 + 1, 0); int *arr = arr_v.data();
-	int c=0;
-	
-	
-	for(i=0;i<nbcellcount;i++)
+	known = 0;
+	for(int i=0;i<table1count;i++)
 	{
-		j = in_array2D(nbcells[i*2], nbcells[i*2+1], perimeter, pc, 2);
-		if(j==-1)
+		double *row = &table1[(size_t)i*tablerowsize];
+		unsigned int bits = 0;
+		for(int k=0;k<nbcellcount;k++)
 		{
-			solver_error("In does_comb_fit the nbcell");
-		}
-		if(table1[tablerow_no*tablerowsize+j] == -1)
-		{
-			if(c>=nbcellcount)
+			if(row[nbcols[k]]!=-1)
 			{
-				solver_error("In does_comb_fit, array limit is reached!");
-			}
-			arr[2*c] = j;
-			arr[2*c+1] = comb[i];
-			c++;
-			k++;
-		}
-		else
-		{
-			if(table1[tablerow_no*tablerowsize+j] == (int)comb[i])
-			{
-				k++;
+				known |= 1u<<k;
+				if(row[nbcols[k]]!=0){bits |= 1u<<k;}
 			}
 		}
+		rows[bits].push_back(i);
 	}
-	if(k == nbcellcount)
-	{
-		double temptable[tablerowsize];
-		for(i=0;i<tablerowsize;i++)
-		{
-			if(table1[tablerow_no*tablerowsize + i]==-1)
-			{
-				j=in_array1D(i, 0, arr, c, 2);
-				if(j>=0)
-				{
-					temptable[i] = arr[2*j+1];
-				}
-				else
-				{
-					temptable[i] = -1;
-				}
-			}
-			else
-			{
-				temptable[i] = table1[tablerow_no*tablerowsize + i];
-			}
-		}
-		
-		add_row_to_table(temptable, table2, table2count, tablerowsize, tablesize);
-		return 1;
-	}
-	return 0;
 }
 
-void add_table1row_to_table2(int val, int rno, double table1[], int table1count, double table2[], int &table2count, int tablerowsize, int tablesize)
+void fit_to_table(char comb[], int pc, const int nbcols[], int nbcellcount, vector<double> &table1, int table1count, unsigned int known, RowIndex &rows, vector<double> &table2, int &table2count, int tablerowsize, int tablesize)
 {
-	add_row_to_table(table1 + rno*tablerowsize, table2, table2count, tablerowsize, tablesize);
-}
-
-void fit_to_table(char comb[], int perimeter[], int pc, int nbcells[], int nbcellcount, double table1[], int &table1count, double table2[], int &table2count, int tablerowsize, int tablesize)
-{
-	int i=0,j=0;
+	vector<double> row(tablerowsize, -1);
 	if(table1count == 0)
 	{
-		for(i=0;i<nbcellcount;i++)
-		{
-			j = in_array2D(nbcells[i*2], nbcells[i*2+1], perimeter, pc, 2);
-			if(j==-1)
-			{
-				solver_error("In fit_to_table, the nbcell");
-			}
-			if(table2count>=tablesize)
-			{
-				solver_error("In fit_to_table, Table 2 is full!");
-			}
-			table2[table2count*tablerowsize+j] = comb[i];
-		}
-		table2count++;
+		row[pc] = 0;
+		row[pc+1] = 1;
+		for(int k=0;k<nbcellcount;k++){row[nbcols[k]] = comb[k];}
+		add_row_to_table(row.data(), table2, table2count, tablerowsize, tablesize);
+		return;
 	}
-	else
+	unsigned int bits = 0;
+	for(int k=0;k<nbcellcount;k++){if(comb[k]){bits |= 1u<<k;}}
+	auto found = rows.find(bits & known);
+	if(found==rows.end()){return;}
+	for(int i : found->second)
 	{
-		for(i=0;i<table1count;i++)
-		{
-			if(does_comb_fit(i, comb, perimeter, pc, nbcells, nbcellcount, table1, table1count, table2, table2count, tablerowsize, tablesize)==1)
-			{
-				//(1, i, table1, table1count, table2, table2count, tablerowsize, tablesize);
-			}
-			else
-			{
-			}
-		}
+		memcpy(row.data(), &table1[(size_t)i*tablerowsize], tablerowsize*sizeof(double));
+		for(int k=0;k<nbcellcount;k++){row[nbcols[k]] = comb[k];}
+		add_row_to_table(row.data(), table2, table2count, tablerowsize, tablesize);
 	}
 }
 
-static void fit_branch(int k, char comb[], int minesused, int check_cells[], int checkcellcount, int perimeter[], int pc, int nbcells[], int nbcellcount, double table1[], int &table1count, double table2[], int &table2count, int tablerowsize, int tablesize)
+static void fit_branch(int k, char comb[], int minesused, int check_cells[], int checkcellcount, int pc, int nbcells[], const int nbcols[], int nbcellcount, vector<double> &table1, int table1count, unsigned int known, RowIndex &rows, vector<double> &table2, int &table2count, int tablerowsize, int tablesize)
 {
 	if(minesused>nbombs-nflags)
 	{
@@ -1257,17 +1225,17 @@ static void fit_branch(int k, char comb[], int minesused, int check_cells[], int
 	}
 	if(k==nbcellcount)
 	{
-		fit_to_table(comb, perimeter, pc, nbcells, nbcellcount, table1, table1count, table2, table2count, tablerowsize, tablesize);
+		fit_to_table(comb, pc, nbcols, nbcellcount, table1, table1count, known, rows, table2, table2count, tablerowsize, tablesize);
 		return;
 	}
 	for(int v=0;v<=1;v++)
 	{
 		comb[k] = v;
-		fit_branch(k+1, comb, minesused+v, check_cells, checkcellcount, perimeter, pc, nbcells, nbcellcount, table1, table1count, table2, table2count, tablerowsize, tablesize);
+		fit_branch(k+1, comb, minesused+v, check_cells, checkcellcount, pc, nbcells, nbcols, nbcellcount, table1, table1count, known, rows, table2, table2count, tablerowsize, tablesize);
 	}
 }
 
-void fit(int perimeter[], int pc, int nbcells[], int nbcellcount, double table1[], int &table1count, double table2[], int &table2count, int tablerowsize, int tablesize)
+void fit(int perimeter[], int pc, int nbcells[], int nbcellcount, vector<double> &table1, int &table1count, vector<double> &table2, int &table2count, int tablerowsize, int tablesize)
 {
 	int check_cells[MAX_NB*8*2] = {0}; //Assuming 8 check cells for every nbcell
 	int checkcellcount=0;
@@ -1279,7 +1247,16 @@ void fit(int perimeter[], int pc, int nbcells[], int nbcellcount, double table1[
 		find_check_cells(nbcells[i*2], nbcells[i*2+1], check_cells, checkcellcount);
 	}
 
-	fit_branch(0, comb, 0, check_cells, checkcellcount, perimeter, pc, nbcells, nbcellcount, table1, table1count, table2, table2count, tablerowsize, tablesize);
+	int nbcols[MAX_NB];
+	for(int i=0;i<nbcellcount;i++)
+	{
+		nbcols[i] = in_array2D(nbcells[i*2], nbcells[i*2+1], perimeter, pc, 2);
+	}
+	unsigned int known;
+	RowIndex rows;
+	index_rows(nbcols, nbcellcount, table1, table1count, tablerowsize, known, rows);
+
+	fit_branch(0, comb, 0, check_cells, checkcellcount, pc, nbcells, nbcols, nbcellcount, table1, table1count, known, rows, table2, table2count, tablerowsize, tablesize);
 
 	if(table2count==0)
 	{
@@ -1287,41 +1264,13 @@ void fit(int perimeter[], int pc, int nbcells[], int nbcellcount, double table1[
 	}
 }
 
-void reset_table(double table[], int &tablecount, int tablerowsize, int tablesize)
-{
-	int i=0,j=0;
-	for(i=0;i<tablecount;i++)
-	{
-		for(j=0;j<tablerowsize;j++)
-		{
-			if(j==tablerowsize-1)
-			{
-				table[i*tablerowsize+j] = 1;
-			}
-			else
-			{
-				table[i*tablerowsize+j] = -1;
-			}
-		}
-	}
-	tablecount = 0;
-}
 
-void shift_table2_to_table1(double table1[], int &table1count, double table2[], int &table2count, int tablerowsize, int tablesize)
+void shift_table2_to_table1(vector<double> &table1, int &table1count, vector<double> &table2, int &table2count)
 {
-	reset_table(table1, table1count, tablerowsize, tablesize);
-	int i=0,j=0;
-	
-	for(i=0;i<table2count;i++)
-	{
-		for(j=0;j<tablerowsize;j++)
-		{
-			table1[i*tablerowsize+j] = table2[i*tablerowsize+j];
-		}
-	}
+	table1.swap(table2);
 	table1count = table2count;
-	reset_table(table2, table2count, tablerowsize, tablesize);
-	
+	table2.clear();
+	table2count = 0;
 }
 
 
@@ -1330,132 +1279,50 @@ int is_cell_processed(int r, int c)
 	return !has_unchecked_number(r, c);
 }
 
-int str_match_row(int r1, int r2, int cellstate[], double table1[], int table1count, int tablerowsize, int tablesize)
+
+void shrink_table1(int cellstate[], int perimeter[], int pc, vector<double> &table1, int &table1count, vector<double> &table2, int &table2count, int tablerowsize, int tablesize)
 {
 	int i=0,j=0;
-	if(table1count==0)
-	{
-		solver_error("table is empty");
-	}
-	for(i=0;i<tablerowsize-1;i++)
-	{
-		if(cellstate[i]==2)
-		{
-			continue;
-		}
-		if(table1[r1*tablerowsize+i] != table1[r2*tablerowsize+i])
-		{
-			return 0;
-		}
-	}
-	return 1;
-}
-
-void combine_rows(int r1, int combarr[], int combarrcount,int cellstate[], double table[], int &tablecount, int tablerowsize, int tablesize)
-{
-	int i=0,j=0,k=0;
-	for(i=0;i<combarrcount;i++)
-	{
-		for(j=0;j<tablerowsize;j++)
-		{
-			if(j==tablerowsize-1)
-			{
-				table[r1*tablerowsize+j] = table[r1*tablerowsize+j] + table[combarr[i]*tablerowsize+j];
-				continue;
-			}
-			if(cellstate[j] == 2)
-			{
-				if(table[r1*tablerowsize+j]==-1)
-				{
-					solver_error("table values are negative");
-				}
-				table[r1*tablerowsize+j] = table[r1*tablerowsize+j] + table[combarr[i]*tablerowsize+j];
-			}
-		}
-	}
-}
-
-void shrink_table1(int cellstate[], int perimeter[], int pc, double table1[], int &table1count, double table2[], int &table2count, int tablerowsize, int tablesize)
-{
-	int i=0,j=0,k=0;
-	
 	for(i=0;i<pc;i++)
 	{
-		if(cellstate[i] == 1)
+		if(cellstate[i] == 1 && is_cell_processed(perimeter[i*2], perimeter[i*2+1])==1)
 		{
-			if(is_cell_processed(perimeter[i*2], perimeter[i*2+1])==1)
+			cellstate[i] = 2;
+			for(j=0;j<table1count;j++)
 			{
-				cellstate[i] = 2;
-				for(j=0;j<table1count;j++)
-				{
-					table1[j*tablerowsize+i] = table1[j*tablerowsize+i]*table1[(j+1)*tablerowsize-1];
-				}
+				double *row = &table1[(size_t)j*tablerowsize];
+				row[pc] += row[i];
+				row[i] = row[i]*row[pc+1];
 			}
 		}
 	}
-	
-	//Now lets shrink the table
-	vector<int> combarr_v(tablesize + 1, 0); int *combarr = combarr_v.data();
-	int combarrcount = 0;
-	
-	vector<int> alreadymatched_v(tablesize + 1, 0); int *alreadymatched = alreadymatched_v.data(), alreadymatchedcount = 0;
-	
-	for(i=0;i<table1count-1;i++)
+	//Rows that agree on every unfinished cell and on the number of mines so far
+	//become one row, with their counts added up
+	std::unordered_map<std::string, int> seen;
+	std::string key;
+	for(j=0;j<table1count;j++)
 	{
-		if(in_array1D(i, 0, alreadymatched, alreadymatchedcount, 1)>=0)
+		double *row = &table1[(size_t)j*tablerowsize];
+		key.clear();
+		for(i=0;i<pc;i++)
 		{
+			if(cellstate[i]==1){key.push_back(row[i]!=0 ? '1' : '0');}
+		}
+		key += std::to_string((int)row[pc]);
+		auto found = seen.emplace(key, table2count);
+		if(found.second)
+		{
+			add_row_to_table(row, table2, table2count, tablerowsize, tablesize);
 			continue;
 		}
-		for(j=i+1;j<table1count;j++)
+		double *into = &table2[(size_t)found.first->second*tablerowsize];
+		for(i=0;i<pc;i++)
 		{
-			if(str_match_row(i, j, cellstate, table1, table1count, tablerowsize, tablesize)==1)
-			{
-				if(in_array1D(i, 0, alreadymatched, alreadymatchedcount, 1)<0)
-				{
-					alreadymatched[alreadymatchedcount] = i;
-					alreadymatchedcount++;
-				}
-				k++;
-				if(combarrcount>=tablesize || alreadymatchedcount>=tablesize)
-				{
-					solver_error("In shrink_table1, an array has exceeded size limit");
-					
-				}
-				combarr[combarrcount] = j;
-				combarrcount++;
-				alreadymatched[alreadymatchedcount] = j;
-				alreadymatchedcount++;
-				
-				
-			}
+			if(cellstate[i]==2){into[i] += row[i];}
 		}
-		if(k>0)
-		{
-			combine_rows(i, combarr, combarrcount, cellstate, table1, table1count, tablerowsize, tablesize);
-			add_table1row_to_table2(0, i, table1, table1count, table2, table2count, tablerowsize, tablesize);
-		}
-		k=0;
-		combarrcount=0;
+		into[pc+1] += row[pc+1];
 	}
-	if(table2count==0) // No matching rows
-	{
-		return;
-	}
-	
-	//Lets add the remaining unmatched combinations in table1 also to table2
-	for(i=0;i<table1count;i++)
-	{
-		if(in_array1D(i, 0, alreadymatched, alreadymatchedcount, 1)==-1)
-		{
-			add_table1row_to_table2(0, i, table1, table1count, table2, table2count, tablerowsize, tablesize);
-		}
-	}
-	
-	
-	
-	//Now lets transfer the shrinked table back to table1
-	shift_table2_to_table1(table1, table1count, table2, table2count, tablerowsize, tablesize);
-	
+	shift_table2_to_table1(table1, table1count, table2, table2count);
 }
 
 void sort_perimeter(int perimeter[], int pc)
@@ -1527,15 +1394,15 @@ void chunk_solve()	//method 3
 	sort_perimeter(perimeter, pc);
 	if(pc==0)	//Nothing is open yet, or no numbered cell touches a closed one
 	{
+		set_other_chance(NULL, 0);
 		if(act){make_decision(NULL, perimeter, 0);}
 		return;
 	}
 	
 	//We start the new algorithm
-	int tablesize = 4096, tablerowsize = pc+1;
-	vector<double> table1_v((size_t)tablerowsize*tablesize), table2_v((size_t)tablerowsize*tablesize);
-	double *table1 = table1_v.data(); int table1count=tablesize;
-	double *table2 = table2_v.data(); int table2count=tablesize;
+	int tablesize = 50000, tablerowsize = pc+2;
+	vector<double> table1, table2;
+	int table1count = 0, table2count = 0;
 	vector<int> cellstate_v(pc + 1, 0); int *cellstate = cellstate_v.data(); //0 for pending, 1 for calulated at least once, 2 for completed calculation
 	
 	
@@ -1543,8 +1410,6 @@ void chunk_solve()	//method 3
 	int nbcellcount = 0;
 	int r, c;
 	
-	reset_table(table1, table1count, tablerowsize, tablesize);
-	reset_table(table2, table2count, tablerowsize, tablesize);
 	
 	memset(number_checked, 0, length*width);
 	int n_cells_processed = number_of_cells_processed(2, cellstate, pc);
@@ -1565,7 +1430,7 @@ void chunk_solve()	//method 3
 		
 		fit(perimeter, pc, nbcells, nbcellcount, table1, table1count, table2, table2count, tablerowsize, tablesize);
 		
-		shift_table2_to_table1(table1, table1count, table2, table2count, tablerowsize, tablesize);
+		shift_table2_to_table1(table1, table1count, table2, table2count);
 		
 		shrink_table1(cellstate, perimeter, pc, table1, table1count, table2, table2count, tablerowsize, tablesize);
 		
@@ -1577,10 +1442,25 @@ void chunk_solve()	//method 3
 	emit_cells(perimeter, pc, cellstate, nbcells, nbcellcount, 1);
 	
 	vector<double> parr_v(pc + 1, 0); double *parr = parr_v.data();
-	double valid_comb = table1[tablerowsize-1];
+	//One row is left for every possible number of mines on the border
+	double valid_comb = 0;
+	vector<double> weight = mine_weights(pc);
+	for(j=0;j<table1count;j++)
+	{
+		double *row = &table1[(size_t)j*tablerowsize], w = weight[(int)row[pc]];
+		for(i=0;i<pc;i++)
+		{
+			parr[i] += w*row[i];
+		}
+		valid_comb += w*row[pc+1];
+	}
+	if(!(valid_comb>0))
+	{
+		solver_error("no arrangement of mines fits the numbers and flags");
+	}
 	for(i=0;i<pc;i++)
 	{
-		parr[i] = table1[i]/valid_comb;
+		parr[i] /= valid_comb;
 	}
 	
 	
@@ -1588,6 +1468,7 @@ void chunk_solve()	//method 3
 	{
 		odds[perimeter[i*2]*width+perimeter[i*2+1]] = parr[i];
 	}
+	set_other_chance(parr, pc);
 	if(act){make_decision(parr, perimeter, pc);}
 	
 }
@@ -1674,6 +1555,7 @@ API int ms_boom() { return boom_cell; }
 API int *ms_board() { update_user_board(); return userarr; }
 API int *ms_mines() { return mainarr; }		//for showing the board once the game is over
 API float *ms_odds() { return odds; }
+API float ms_other_chance() { return other_chance; }
 API int ms_used_fallback() { return used_fallback; }
 API const char *ms_error() { return last_error; }
 API void ms_frames(int on) { frames_on = on; }
@@ -1702,7 +1584,7 @@ API void ms_flag(int r, int c)
 API int ms_ai(int method, int play)
 {
 	if(ms_status()!=0){return 1;}
-	act = play; used_fallback = 0; last_error = "";
+	act = play; used_fallback = 0; last_error = ""; other_chance = -1;
 	memset(safe_cell_arr, 0, length*width); safe_cell_count = 0;
 	for(int i=0;i<length*width;i++){odds[i] = -1;}
 	reset_probabilityarr();

@@ -108,6 +108,9 @@ function refresh() {
   $('auto').disabled = over && !auto;
   $('auto').textContent = auto ? 'Stop' : 'AI finishes the game';
   $('auto').classList.toggle('on', auto);
+  const el = $('elsewhere'), p = state.elsewhere;
+  el.hidden = !$('showodds').checked || over || busy || auto || !(p >= 0);
+  el.textContent = `Mine chance of the other closed cells: ${p > 0 && p < 0.005 ? 'under 1' : Math.round(p * 100)}%`;
   draw();
 }
 function clock() { $('time').textContent = startedAt ? Math.floor(((stoppedAt || Date.now()) - startedAt) / 1000) : 0; }
@@ -172,6 +175,7 @@ async function odds() {
   if (mine !== gameNo) return;
   busy = false;
   if (!s.ok) note = 'No layout fits. Is a flag wrong?';
+  else if (s.fallback) note = 'Too complex to work out chances';
   state = s; refresh();
 }
 
@@ -189,7 +193,7 @@ $('auto').onclick = async () => {
   if ($('showodds').checked && !note) odds();
 };
 $('new').onclick = newGame;
-$('showodds').onchange = () => { if ($('showodds').checked) odds(); draw(); };
+$('showodds').onchange = () => { if ($('showodds').checked) odds(); if (state) refresh(); };
 $('flagmode').onclick = () => { flagMode = !flagMode; $('flagmode').setAttribute('aria-pressed', flagMode); };
 $('method').onchange = legend;
 $('speed').onchange = legend;

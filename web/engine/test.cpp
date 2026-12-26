@@ -64,23 +64,48 @@ int main(int argc, char **argv)
 	printf("      (%d boards)\n", asked/2);
 	ok &= check("impossible flags are reported", asked>100 && reported==asked);
 
-	//Methods 2 and 3 count the same arrangements in different ways, so the odds must match.
-	//Only method 2 drops arrangements with more mines than are left in the whole board,
-	//so compare boards where the border is too small for that to happen.
-	int compared = 0, differ = 0;
-	for(int s=1;s<=5000;s++)
+	//Small boards: go through every possible layout of the closed cells and count.
+	//Methods 2 and 3 must give exactly these chances, on the border and away from it.
+	int boards = 0, wrong[4] = {0};
+	for(int s=1;s<=6000 && boards<300;s++)
 	{
-		ms_new(9,9,16,s); ms_dig(4,4);
-		if(ms_status()!=0 || !ms_ai(3,0)){continue;}
-		vector<float> three(odds, odds+81);
-		int border = 0;
-		for(int i=0;i<81;i++){border += three[i]>=0;}
-		if(border>16){continue;}
-		ms_ai(2,0);
-		for(int i=0;i<81;i++){compared += odds[i]>=0; differ += std::fabs(odds[i]-three[i])>1e-6;}
+		int L = 5, W = 6, M = 4+s%6;
+		ms_new(L, W, M, s); ms_dig(s%L, s%W); ms_board();
+		if(ms_status()!=0){continue;}
+		if(s%3==0){for(int i=0;i<30;i++){if(mainarr[i]==-1){ms_flag(i/W, i%W); break;}}}	//a correct flag
+		vector<int> closed;
+		for(int i=0;i<30;i++){if(userarr[i]==-2){closed.push_back(i);}}
+		int n = closed.size(), left = ms_mines_left();
+		if(n>18 || n<3){continue;}
+		boards++;
+		vector<double> hit(30, 0); double total = 0;
+		for(int bits=0;bits<(1<<n);bits++)
+		{
+			if(__builtin_popcount(bits)!=left){continue;}
+			char m[30] = {0};
+			for(int i=0;i<30;i++){m[i] = userarr[i]==-1;}
+			for(int i=0;i<n;i++){m[closed[i]] = bits>>i&1;}
+			bool good = true;
+			for(int i=0;i<30 && good;i++)
+			{
+				if(userarr[i]<0){continue;}
+				int c = 0;
+				for(int y=max(0,i/W-1);y<=min(L-1,i/W+1);y++){for(int x=max(0,i%W-1);x<=min(W-1,i%W+1);x++){c += m[y*W+x];}}
+				good = c==userarr[i];
+			}
+			if(!good){continue;}
+			total++;
+			for(int c : closed){hit[c] += m[c];}
+		}
+		for(int method=2;method<=3;method++)
+		{
+			bool same = ms_ai(method, 0)==1 && !used_fallback;
+			for(int c : closed){same &= std::fabs((odds[c]>=0 ? odds[c] : ms_other_chance()) - hit[c]/total)<1e-5;}
+			wrong[method] += !same;
+		}
 	}
-	printf("      (%d cells)\n", compared);
-	ok &= check("methods 2 and 3 give the same odds", compared>500 && differ==0);
+	printf("      (%d boards, wrong: method 2 %d, method 3 %d)\n", boards, wrong[2], wrong[3]);
+	ok &= check("chances match a full count of every layout", boards>=100 && wrong[2]==0 && wrong[3]==0);
 
 	//people digging here and there leaves many scattered numbers
 	bool fine = true;

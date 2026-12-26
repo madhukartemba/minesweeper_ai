@@ -86,6 +86,7 @@
       <li><i class="p3"></i>under 75%</li>
       <li><i class="p4"></i>75% or more</li>
     </ul>
+    <p class="help" id="elsewhere" hidden></p>
     <p class="help"><span class="mouse">Left click digs, right click flags. Click an open number to dig around it once its mines are flagged.</span><span class="touch">Tap to dig, press and hold to flag. Tap an open number to dig around it once its mines are flagged.</span></p>
   </section>
 
@@ -95,9 +96,9 @@
     <h3>1. Simple rules</h3>
     <p>If a number has exactly as many closed neighbours as mines, they are all mines. If its mines are all flagged, the rest are safe. When neither rule helps, it guesses the cell with the lowest rough score. It is instant, and it guesses badly.</p>
     <h3>2. Brute force</h3>
-    <p>Try every way to place mines along the border and keep the ones that agree with every number. If a cell is a mine in 3 of 10 valid layouts, its chance is 30%. This gives real odds, but the work doubles with each extra cell, so above 22 border cells it falls back to the simple rules.</p>
+    <p>Try every way to place mines along the border and keep the ones that agree with every number. If a cell is a mine in 3 of 10 valid layouts, its chance is 30%. Layouts count for more when the mines left over can be spread around the rest of the board in more ways. This gives exact odds, but the work doubles with each extra cell, so above 22 border cells it falls back to the simple rules.</p>
     <h3>3. Stitching</h3>
-    <p>Solve one small patch of the border, then join it to the next patch wherever the two agree. Once a cell can no longer affect the rest, its layouts are merged into a single count. Long borders stay fast, and this is what you see moving across the board in yellow and blue.</p>
+    <p>Solve one small patch of the border, then join it to the next patch wherever the two agree. Once a cell can no longer affect the rest, the layouts that agree on everything else, and on the number of mines used, are merged into a single count. The odds are the same as with brute force, long borders stay fast, and this is what you see moving across the board in yellow and blue.</p>
     <p>No method can win every game. Some boards end in a pure 50/50 guess.</p>
   </section>
 

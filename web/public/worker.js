@@ -18,6 +18,7 @@ function state(extra) {
     mines: status === 0 ? null : e.HEAP32.slice(mines, mines + cells),
     status,
     boom: e._ms_boom(),
+    elsewhere: e._ms_other_chance(),
     minesLeft: e._ms_mines_left(),
     ...extra,
   };

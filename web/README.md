@@ -18,14 +18,15 @@ npx wrangler deploy    # live for everyone
 
 - Method 3 works in every number exactly once. The original could skip a number when all of its cells
   were pulled in through other numbers, which gave wrong mine chances.
-- The table of layouts is checked before writing, and counts are `double`, so they cannot overflow.
+- The table of layouts grows as needed (up to 50,000 rows), and counts are `double`, so they cannot overflow.
 - Errors are reported to the page. The original printed a message and looped forever.
 - The chance for cells away from the border no longer counts freshly flagged cells twice, and takes off
   the mines expected on the border.
 - Method 1 no longer digs a cell that it flagged in the same pass.
 - The first dig is safe even if a flag was placed before it, and flood fill leaves flags alone.
 - An empty border (the AI making the first move) no longer writes outside its arrays.
-
-Method 3 still ignores how many mines are left in total when it weighs layouts.
+- Methods 2 and 3 weigh every layout of the border by the number of ways the remaining mines fit in the
+  other closed cells. The original counted all layouts equally, and method 3 ignored the mines left.
+  The chances are now exact; the tests compare them with a full count of every possible board.
 
 The font is VT323 by Peter Hull, under the SIL Open Font License.
